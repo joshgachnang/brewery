@@ -1,0 +1,53 @@
+name: Delivery skills
+on:
+  pull_request:
+    paths:
+      - ".agents/skills/**"
+      - ".claude/skills/**"
+      - ".forgejo/workflows/delivery-skills.yml"
+  push:
+    branches: [master]
+    paths:
+      - ".agents/skills/**"
+      - ".claude/skills/**"
+      - ".forgejo/workflows/delivery-skills.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check skill discovery and selection audit
+        run: |
+          python3 -I - <<'PY'
+          import json
+          import re
+          import subprocess
+          import sys
+          from pathlib import Path
+
+          root = Path(".agents/skills/delivery")
+          for name in ["delivery"]:
+              skill = root.parent / name
+              assert (Path(".claude/skills") / name).samefile(skill), name
+              assert f"name: {name}\n" in (skill / "SKILL.md").read_text(), name
+          links = re.findall(r"\]\((references/[^)]+/GUIDE.md)\)", (root / "SKILL.md").read_text())
+          assert len(set(links)) == 8, links
+          for link in links:
+              assert (root / link).is_file(), link
+
+          audit = root / "references/affected-tests/scripts/audit.py"
+          for failed, expected in [(["api"], 0), (["web"], 1), ([], 2)]:
+              row = dict(revision="test", environment="ci", full=["api", "web"],
+                         selected=["api"], failed=failed)
+              run = subprocess.run([sys.executable, "-I", audit], input=json.dumps([row]),
+                                   text=True, capture_output=True)
+              assert run.returncode == expected, (failed, run.returncode, run.stderr)
+              misses = [item["test"] for item in json.loads(run.stdout)["misses"]]
+              assert misses == (["web"] if expected == 1 else []), misses
+          PY
